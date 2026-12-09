@@ -1,0 +1,907 @@
+"""
+UI STREAMLIT — RESONANSI GELAS AIR
+Mata Kuliah Dasar Fisika dan Eksperimen — Osilasi dan Gelombang
+
+Jalankan:
+    streamlit run app.py
+Lalu buka alamat yang muncul di terminal (biasanya http://localhost:8501).
+
+Alur pakai (tanpa data demo, semua dari rekaman kelompok):
+  1. Tab "Upload Rekaman" — upload file WAV ketukan tiap gelas (rekam
+     pakai HP, 2-3 detik, ruangan sepi). FFT mencari frekuensi dominan.
+     Pilih gelasnya (A-E), tekan "Masukkan ke tabel" — frekuensi masuk
+     sebagai ketukan ke-1, ke-2, atau ke-3 gelas itu.
+  2. Tab "Tabel Hasil" — periksa tabelnya, lengkapi tinggi air bila
+     perlu, unduh CSV untuk laporan.
+  3. Tab "Grafik" — frekuensi, periode, dan panjang gelombang
+     terhadap tinggi air.
+  4. Tab "Kesimpulan" — teks kesimpulan otomatis dari data yang diisi.
+  5. Tab "Riwayat" — semua entri yang dimasukkan tercatat di sini.
+  Tabel tersimpan otomatis di data_tabel.csv dan riwayat di riwayat.csv,
+  jadi tidak hilang saat Streamlit di-restart atau browser di-refresh.
+"""
+
+import io
+from datetime import datetime
+from pathlib import Path
+
+import matplotlib.pyplot as plt
+import numpy as np
+import pandas as pd
+import streamlit as st
+
+from analisis_resonansi import (
+    CEPAT_RAMBAT_BUNYI,
+    analisis_fft,
+    baca_wav,
+    hitung_tabel,
+    simpulkan,
+)
+
+# 5 gelas A-E sesuai laporan. Tinggi air (cm) bisa diubah di tabel.
+GELAS = [
+    ("A (kosong)", 0.0),
+    ("B (1/4)", 2.5),
+    ("C (1/2)", 5.0),
+    ("D (3/4)", 7.5),
+    ("E (penuh)", 10.0),
+]
+KOLOM_TABEL = ["Gelas", "Tinggi air (cm)", "f1 (Hz)", "f2 (Hz)", "f3 (Hz)",
+               "Amplitudo relatif"]
+
+
+def tabel_kosong():
+    return pd.DataFrame([
+        {"Gelas": label, "Tinggi air (cm)": tinggi,
+         "f1 (Hz)": 0, "f2 (Hz)": 0, "f3 (Hz)": 0, "Amplitudo relatif": 0.0}
+        for label, tinggi in GELAS
+    ])
+
+
+# ------------------------------------------------- penyimpanan (file lokal)
+# Tabel dan riwayat tersimpan di folder yang sama dengan app.py, jadi
+# tidak hilang saat Streamlit di-restart atau browser di-refresh.
+FOLDER_DATA = Path(__file__).resolve().parent
+FILE_TABEL = FOLDER_DATA / "data_tabel.csv"
+FILE_RIWAYAT = FOLDER_DATA / "riwayat.csv"
+KOLOM_RIWAYAT = ["Waktu", "File", "Gelas", "Ketukan", "f (Hz)"]
+
+
+def simpan_tabel(df):
+    """Simpan tabel pengukuran ke data_tabel.csv (otomatis)."""
+    df.to_csv(FILE_TABEL, index=False)
+
+
+def muat_tabel():
+    """Muat tabel tersimpan; kalau belum ada, mulai dari tabel kosong."""
+    if not FILE_TABEL.exists():
+        return tabel_kosong()
+    try:
+        df = pd.read_csv(FILE_TABEL)
+        for kolom in KOLOM_TABEL:
+            if kolom not in df.columns:
+                return tabel_kosong()
+        return df[KOLOM_TABEL].copy()
+    except Exception:
+        return tabel_kosong()
+
+
+def tambah_riwayat(nama_file, gelas, ketukan, f_hz):
+    """Tambah satu baris ke riwayat (riwayat.csv)."""
+    baris = pd.DataFrame([{
+        "Waktu": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        "File": nama_file, "Gelas": gelas, "Ketukan": ketukan,
+        "f (Hz)": round(float(f_hz)),
+    }])
+    if FILE_RIWAYAT.exists():
+        lama = pd.read_csv(FILE_RIWAYAT)
+        baris = pd.concat([lama, baris], ignore_index=True)
+    baris.to_csv(FILE_RIWAYAT, index=False)
+
+
+def muat_riwayat():
+    """Muat riwayat; kalau belum ada, kembalikan tabel kosong."""
+    if not FILE_RIWAYAT.exists():
+        return pd.DataFrame(columns=KOLOM_RIWAYAT)
+    try:
+        return pd.read_csv(FILE_RIWAYAT)
+    except Exception:
+        return pd.DataFrame(columns=KOLOM_RIWAYAT)
+
+
+st.set_page_config(
+    page_title="Resonansi Gelas Air",
+    layout="wide",
+    initial_sidebar_state="expanded",
+)
+
+# ------------------------------------------------- tampilan (CSS saja, fungsi tetap)
+st.markdown("""
+<style>
+  :root {
+    --ink: #18181B;
+    --ink-muted: #52525B;
+    --ink-subtle: #71717A;
+    --surface: #FFFFFF;
+    --canvas: #FAFAFA;
+    --sidebar-bg: #F4F4F5;
+    --border: #E4E4E7;
+    --border-strong: #D4D4D8;
+    --accent: #1E3A8A;
+    --accent-hover: #1E40AF;
+  }
+
+  .stApp {
+    background-color: var(--canvas);
+    color: var(--ink);
+  }
+
+  .block-container {
+    padding-top: 5rem;
+    padding-bottom: 3rem;
+    max-width: 1120px;
+  }
+
+  /* Tipografi */
+  h1, h2, h3 {
+    color: var(--ink) !important;
+    letter-spacing: -0.02em;
+    font-weight: 600 !important;
+  }
+  h2 {
+    font-size: 1.35rem !important;
+    margin-top: 0.25rem !important;
+    margin-bottom: 0.5rem !important;
+  }
+  h3 {
+    font-size: 1.05rem !important;
+    margin-top: 1.25rem !important;
+    margin-bottom: 0.5rem !important;
+  }
+
+  /* Header dokumen */
+  .page-header {
+    background: #0F172A;
+    border: 1px solid #1E293B;
+    border-radius: 6px;
+    padding: 1.65rem 1.9rem;
+    margin-bottom: 1.5rem;
+    color: #F8FAFC;
+  }
+  .page-header [data-testid="stHeaderActionElements"] {
+    display: none;
+  }
+  .page-header-top {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 1.5rem;
+    flex-wrap: wrap;
+  }
+  .page-kicker {
+    font-size: 0.72rem;
+    font-weight: 600;
+    letter-spacing: 0.09em;
+    text-transform: uppercase;
+    color: #94A3B8;
+    margin: 0 0 0.4rem 0;
+  }
+  .page-title {
+    font-size: 2rem;
+    font-weight: 700;
+    letter-spacing: -0.025em;
+    color: #FFFFFF;
+    margin: 0 0 0.35rem 0;
+    line-height: 1.18;
+  }
+  .page-subtitle {
+    font-size: 0.94rem;
+    color: #CBD5E1;
+    margin: 0;
+    max-width: 640px;
+    line-height: 1.5;
+  }
+  .status-block {
+    background: rgba(255, 255, 255, 0.05);
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    border-radius: 4px;
+    padding: 0.85rem 1.1rem;
+    min-width: 210px;
+    text-align: left;
+  }
+  .status-label {
+    font-size: 0.7rem;
+    font-weight: 600;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: #94A3B8;
+    margin: 0 0 0.25rem 0;
+  }
+  .status-value {
+    font-size: 1.2rem;
+    font-weight: 600;
+    color: #FFFFFF;
+    font-variant-numeric: tabular-nums;
+    margin: 0 0 0.55rem 0;
+  }
+  .status-value.complete {
+    color: #6EE7B7;
+  }
+  .progress-track {
+    width: 100%;
+    height: 4px;
+    background: rgba(255, 255, 255, 0.14);
+    border-radius: 2px;
+    overflow: hidden;
+  }
+  .progress-fill {
+    height: 100%;
+    background: #60A5FA;
+    transition: width 0.25s ease;
+  }
+  .status-value.complete + .progress-track .progress-fill {
+    background: #34D399;
+  }
+  .status-note {
+    margin-top: 1rem;
+    padding-top: 0.75rem;
+    border-top: 1px solid rgba(255, 255, 255, 0.1);
+    font-size: 0.85rem;
+    color: #A7F3D0;
+    font-weight: 500;
+  }
+
+  /* Navigasi tab minimalis */
+  .stTabs [data-baseweb="tab-list"] {
+    gap: 0.25rem;
+    border-bottom: 1px solid var(--border);
+    padding-bottom: 0;
+    margin-bottom: 1.25rem;
+  }
+  .stTabs [data-baseweb="tab"] {
+    background: transparent !important;
+    border: none !important;
+    border-bottom: 2px solid transparent !important;
+    border-radius: 0 !important;
+    padding: 0.6rem 0.95rem !important;
+    font-weight: 500;
+    font-size: 0.92rem;
+    color: var(--ink-muted);
+  }
+  .stTabs [data-baseweb="tab"]:hover {
+    color: var(--ink);
+  }
+  .stTabs [aria-selected="true"] {
+    background: transparent !important;
+    color: var(--ink) !important;
+    font-weight: 600;
+    border-bottom: 2px solid var(--accent) !important;
+  }
+  .stTabs [aria-selected="true"] span[data-testid="stIconMaterial"] {
+    color: var(--accent) !important;
+  }
+  .stTabs [data-baseweb="tab"] span[data-testid="stIconMaterial"] {
+    font-size: 1.05rem;
+    vertical-align: middle;
+  }
+  .stTabs [data-baseweb="tab-highlight"] {
+    background-color: var(--accent) !important;
+  }
+
+  /* Metrik */
+  div[data-testid="stMetric"] {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    padding: 0.9rem 1.1rem;
+  }
+  div[data-testid="stMetric"] label {
+    color: var(--ink-subtle) !important;
+    font-size: 0.76rem !important;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+  }
+  div[data-testid="stMetric"] [data-testid="stMetricValue"] {
+    color: var(--ink) !important;
+    font-size: 1.55rem !important;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+  }
+  div[data-testid="stMetric"] [data-testid="stMetricDelta"] {
+    font-size: 0.82rem;
+    color: var(--ink-muted);
+  }
+  div[data-testid="stMetric"] [data-testid="stMetricDelta"] svg {
+    display: none;
+  }
+
+  /* Tombol */
+  .stButton > button,
+  .stDownloadButton > button {
+    border-radius: 4px !important;
+    padding: 0.45rem 1.05rem !important;
+    font-weight: 500 !important;
+    font-size: 0.88rem !important;
+    border: 1px solid var(--border-strong) !important;
+    background: var(--surface) !important;
+    color: var(--ink) !important;
+    box-shadow: none !important;
+  }
+  .stButton > button:hover,
+  .stDownloadButton > button:hover {
+    border-color: var(--ink) !important;
+    background: #F4F4F5 !important;
+  }
+  .stButton > button[kind="primary"] {
+    background: var(--accent) !important;
+    border-color: var(--accent) !important;
+    color: #FFFFFF !important;
+  }
+  .stButton > button[kind="primary"]:hover {
+    background: var(--accent-hover) !important;
+    border-color: var(--accent-hover) !important;
+  }
+
+  /* Sidebar */
+  section[data-testid="stSidebar"] {
+    background: var(--sidebar-bg);
+    border-right: 1px solid var(--border);
+  }
+  section[data-testid="stSidebar"] > div {
+    padding-top: 1.75rem;
+  }
+  .sidebar-section {
+    padding-bottom: 1.15rem;
+    margin-bottom: 1.15rem;
+    border-bottom: 1px solid var(--border);
+  }
+  .sidebar-section:last-child {
+    border-bottom: none;
+    margin-bottom: 0;
+  }
+  .sidebar-heading {
+    display: flex;
+    align-items: center;
+    gap: 0.45rem;
+    font-size: 0.72rem;
+    font-weight: 600;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--ink-subtle);
+    margin: 0 0 0.65rem 0;
+  }
+  .sidebar-heading svg {
+    flex-shrink: 0;
+    color: var(--ink-muted);
+  }
+  .param-card {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    padding: 0.75rem 0.85rem;
+  }
+  .param-label {
+    font-size: 0.8rem;
+    color: var(--ink-muted);
+    margin: 0 0 0.2rem 0;
+  }
+  .param-value {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 1.05rem;
+    font-weight: 600;
+    color: var(--ink);
+    margin: 0 0 0.2rem 0;
+  }
+  .param-note {
+    font-size: 0.76rem;
+    color: var(--ink-subtle);
+    margin: 0;
+  }
+  .formula-list {
+    list-style: none;
+    padding: 0;
+    margin: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 0.45rem;
+  }
+  .formula-list li {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 0.84rem;
+    color: var(--ink);
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    padding: 0.45rem 0.65rem;
+  }
+  .steps-list {
+    padding-left: 1.15rem;
+    margin: 0;
+    color: var(--ink-muted);
+    font-size: 0.86rem;
+    line-height: 1.65;
+  }
+  .steps-list li {
+    margin-bottom: 0.2rem;
+  }
+
+  /* Kotak kesimpulan & alert */
+  .summary-box {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-left: 3px solid var(--accent);
+    border-radius: 4px;
+    padding: 1.25rem 1.4rem;
+    font-size: 0.98rem;
+    line-height: 1.65;
+    color: var(--ink);
+    margin-bottom: 1.25rem;
+  }
+  .section-desc {
+    color: var(--ink-muted);
+    font-size: 0.92rem;
+    line-height: 1.55;
+    margin-bottom: 1rem;
+  }
+  div[data-testid="stAlert"] {
+    border-radius: 4px;
+    border: 1px solid var(--border);
+  }
+  [data-testid="stFileUploaderDropzone"] {
+    border-radius: 4px;
+    background: var(--surface);
+    border: 1px dashed var(--border-strong);
+  }
+</style>
+""", unsafe_allow_html=True)
+
+# Tabel pengukuran disimpan di session state agar hasil upload rekaman
+# tidak hilang saat pindah tab.
+if "df_input" not in st.session_state:
+    st.session_state["df_input"] = muat_tabel()
+if "tabel_version" not in st.session_state:
+    st.session_state["tabel_version"] = 0
+if "hasil_rekaman" not in st.session_state:
+    st.session_state["hasil_rekaman"] = []
+
+_lengkap = int((st.session_state["df_input"][["f1 (Hz)", "f2 (Hz)", "f3 (Hz)"]] > 0).all(axis=1).sum())
+_persen = int((_lengkap / 5) * 100)
+_status_cls = "complete" if _lengkap == 5 else ""
+_status_note = (
+    '<div class="status-note">Semua gelas lengkap — tabel, grafik, dan kesimpulan sudah siap dilihat.</div>'
+    if _lengkap == 5 else ""
+)
+st.markdown(f"""
+<div class="page-header">
+  <div class="page-header-top">
+    <div>
+      <p class="page-kicker">Dasar Fisika dan Eksperimen &middot; Osilasi dan Gelombang</p>
+      <div class="page-title" role="heading" aria-level="1">Resonansi Gelas Air</div>
+      <p class="page-subtitle">Analisis pengaruh variasi tinggi air terhadap frekuensi resonansi bunyi pada gelas kaca.</p>
+    </div>
+    <div class="status-block">
+      <p class="status-label">Status Pengukuran</p>
+      <p class="status-value {_status_cls}">{_lengkap} / 5 gelas lengkap</p>
+      <div class="progress-track">
+        <div class="progress-fill" style="width: {_persen}%;"></div>
+      </div>
+    </div>
+  </div>
+  {_status_note}
+</div>
+""", unsafe_allow_html=True)
+
+# ------------------------------------------------------------------ sidebar
+with st.sidebar:
+    # Cepat rambat bunyi tetap 343 m/s (udara 20 C, Giancoli 2014).
+    # Bukan variabel yang diukur — hanya dipakai untuk lambda = v/f.
+    v_bunyi = 343.0
+    st.markdown(
+        '<div class="sidebar-section">'
+        '  <p class="sidebar-heading">'
+        '    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">'
+        '      <line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/>'
+        '      <line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/>'
+        '      <line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/>'
+        '      <line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/>'
+        '    </svg>'
+        '    Pengaturan'
+        '  </p>'
+        '  <div class="param-card">'
+        '    <p class="param-label">Cepat rambat bunyi di udara</p>'
+        '    <p class="param-value">v = 343 m/s</p>'
+        '    <p class="param-note">Konstanta tetap (udara 20 °C)</p>'
+        '  </div>'
+        '</div>'
+        '<div class="sidebar-section">'
+        '  <p class="sidebar-heading">'
+        '    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">'
+        '      <path d="M18 4H6l6 8-6 8h12"/>'
+        '    </svg>'
+        '    Rumus'
+        '  </p>'
+        '  <ul class="formula-list">'
+        '    <li>f&#772; = (f&#8321; + f&#8322; + f&#8323;) / 3</li>'
+        '    <li>T = 1 / f</li>'
+        '    <li>&lambda; = v / f</li>'
+        '  </ul>'
+        '</div>'
+        '<div class="sidebar-section">'
+        '  <p class="sidebar-heading">'
+        '    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">'
+        '      <line x1="10" y1="6" x2="21" y2="6"/><line x1="10" y1="12" x2="21" y2="12"/><line x1="10" y1="18" x2="21" y2="18"/>'
+        '      <path d="M4 6h1v4"/><path d="M4 10h2"/><path d="M6 18H4c0-1 2-2 2-3s-1-1.5-2-1"/>'
+        '    </svg>'
+        '    Alur Kerja'
+        '  </p>'
+        '  <ol class="steps-list">'
+        '    <li>Upload rekaman WAV di tab 1</li>'
+        '    <li>Periksa tabel hasil di tab 2</li>'
+        '    <li>Amati grafik hubungan di tab 3</li>'
+        '    <li>Tinjau kesimpulan di tab 4</li>'
+        '    <li>Cek catatan riwayat di tab 5</li>'
+        '  </ol>'
+        '</div>',
+        unsafe_allow_html=True,
+    )
+
+tab_audio, tab_input, tab_grafik, tab_kesimpulan, tab_riwayat = st.tabs([
+    ":material/graphic_eq: 1. Upload Rekaman",
+    ":material/table_chart: 2. Tabel Hasil",
+    ":material/show_chart: 3. Grafik",
+    ":material/description: 4. Kesimpulan",
+    ":material/history: 5. Riwayat",
+])
+
+# ------------------------------------------------------------------ Tab 1: upload
+with tab_audio:
+    st.header("Upload Rekaman & Hasil FFT")
+    st.markdown(
+        '<p class="section-desc">Upload rekaman WAV ketukan gelas (rekam pakai HP, 2–3 detik, '
+        'ruangan sepi, ketuk sekali pakai sendok). FFT mencari puncak spektrum sebagai '
+        'frekuensi resonansi gelas tersebut. Upload 3 rekaman untuk tiap gelas '
+        '(ketukan ke-1, ke-2, dan ke-3).</p>',
+        unsafe_allow_html=True,
+    )
+    file_wavs = st.file_uploader(
+        "Pilih file WAV (dapat memilih beberapa file sekaligus)",
+        type=["wav"], accept_multiple_files=True,
+    )
+    if file_wavs:
+        hasil_baru = []
+        for f in file_wavs:
+            try:
+                sinyal, sr = baca_wav(io.BytesIO(f.read()))
+            except Exception as e:
+                st.error(f"{f.name}: tidak bisa dibaca sebagai WAV ({e})")
+                continue
+            f_dom, frek, mag = analisis_fft(sinyal, sr)
+            hasil_baru.append({
+                "file": f.name, "f_dom": f_dom, "frekuensi": frek,
+                "magnitudo": mag, "sinyal": sinyal, "sr": sr,
+            })
+        st.session_state["hasil_rekaman"] = hasil_baru
+
+        df_rek = pd.DataFrame([{
+            "File": r["file"],
+            "f dominan (Hz)": round(r["f_dom"], 1),
+            "T (ms)": round(1000 / r["f_dom"], 2),
+            "λ (m)": round(v_bunyi / r["f_dom"], 2),
+        } for r in hasil_baru])
+        st.subheader("Hasil FFT tiap rekaman")
+        st.dataframe(df_rek, use_container_width=True, hide_index=True)
+
+        # Pilih satu rekaman untuk dilihat grafiknya
+        pilihan = st.selectbox(
+            "Lihat grafik rekaman",
+            [r["file"] for r in hasil_baru],
+        )
+        r = next(x for x in hasil_baru if x["file"] == pilihan)
+        m1, m2, m3 = st.columns(3)
+        m1.metric("f dominan", f"{r['f_dom']:.1f} Hz")
+        m2.metric("Periode T", f"{1000 / r['f_dom']:.2f} ms")
+        m3.metric("Panjang gelombang λ", f"{v_bunyi / r['f_dom']:.2f} m")
+
+        t = np.arange(len(r["sinyal"])) / r["sr"]
+        fig, (ax1, ax2) = plt.subplots(2, 1, figsize=(9, 5.8), facecolor="#FFFFFF")
+        m = t <= 0.05
+        ax1.set_facecolor("#FFFFFF")
+        ax1.plot(t[m] * 1000, r["sinyal"][m], color="#1E3A8A", linewidth=1.1)
+        ax1.set_xlabel("Waktu (ms)", fontsize=9, color="#52525B")
+        ax1.set_ylabel("Amplitudo", fontsize=9, color="#52525B")
+        ax1.set_title(f"Bentuk gelombang — {r['file']} (50 ms pertama)",
+                      fontsize=10, fontweight="bold", color="#18181B", loc="left", pad=8)
+        ax1.grid(True, color="#E4E4E7", linewidth=0.7)
+        ax1.spines[["top", "right"]].set_visible(False)
+        ax1.spines[["left", "bottom"]].set_color("#D4D4D8")
+        ax1.tick_params(colors="#52525B", labelsize=8.5)
+
+        m2 = r["frekuensi"] <= 3000
+        ax2.set_facecolor("#FFFFFF")
+        ax2.plot(r["frekuensi"][m2], r["magnitudo"][m2] / np.max(r["magnitudo"][m2]),
+                 color="#18181B", linewidth=1.1)
+        ax2.axvline(r["f_dom"], color="#B91C1C", linestyle="--", linewidth=1.2,
+                    label=f"Puncak {r['f_dom']:.0f} Hz")
+        ax2.set_xlabel("Frekuensi (Hz)", fontsize=9, color="#52525B")
+        ax2.set_ylabel("Magnitudo (dinormalisasi)", fontsize=9, color="#52525B")
+        ax2.set_title("Spektrum FFT", fontsize=10, fontweight="bold",
+                      color="#18181B", loc="left", pad=8)
+        ax2.legend(frameon=False, fontsize=9)
+        ax2.grid(True, color="#E4E4E7", linewidth=0.7)
+        ax2.spines[["top", "right"]].set_visible(False)
+        ax2.spines[["left", "bottom"]].set_color("#D4D4D8")
+        ax2.tick_params(colors="#52525B", labelsize=8.5)
+        plt.tight_layout(pad=1.6)
+        st.pyplot(fig)
+        plt.close(fig)
+
+        st.divider()
+        st.subheader("Masukkan hasil ke tabel")
+        col1, col2, col3 = st.columns([2, 1.2, 1.2], vertical_alignment="bottom")
+        with col1:
+            gelas_pilih = st.selectbox(
+                "Rekaman ini gelas apa?",
+                [label for label, _ in GELAS],
+            )
+        with col2:
+            ketukan = st.selectbox(
+                "Ketukan ke-berapa?", [1, 2, 3],
+                help="Tiap gelas diketuk 3 kali: f1, f2, f3.",
+            )
+        with col3:
+            if st.button("Masukkan ke tabel", type="primary", use_container_width=True):
+                df = st.session_state["df_input"].copy()
+                idx = df.index[df["Gelas"] == gelas_pilih][0]
+                df.loc[idx, f"f{ketukan} (Hz)"] = round(r["f_dom"])
+                st.session_state["df_input"] = df
+                st.session_state["tabel_version"] += 1
+                simpan_tabel(df)
+                tambah_riwayat(r["file"], gelas_pilih, ketukan, r["f_dom"])
+                st.success(
+                    f"{r['file']} -> {gelas_pilih}, f{ketukan} = "
+                    f"{r['f_dom']:.0f} Hz. Tersimpan otomatis — lihat di tab "
+                    f"**2. Tabel Hasil** dan **5. Riwayat**."
+                )
+    else:
+        st.info(
+            "Belum ada rekaman. Upload file WAV terlebih dahulu — "
+            "tanpa rekaman, tidak ada frekuensi yang dihitung."
+        )
+
+# ------------------------------------------------------------------ Tab 2: tabel
+with tab_input:
+    head_l, head_r = st.columns([4, 1], vertical_alignment="bottom")
+    with head_l:
+        st.header("Tabel Hasil")
+        st.markdown(
+            '<p class="section-desc">Tabel ini terisi dari hasil upload rekaman di tab 1, '
+            'atau bisa diisi dan dikoreksi langsung di sini. Kolom <strong>f rata-rata</strong>, '
+            '<strong>T</strong>, dan <strong>&lambda;</strong> dihitung otomatis.</p>',
+            unsafe_allow_html=True,
+        )
+    with head_r:
+        if st.button("Kosongkan tabel", use_container_width=True):
+            kosong = tabel_kosong()
+            st.session_state["df_input"] = kosong
+            st.session_state["tabel_version"] += 1
+            simpan_tabel(kosong)
+            st.rerun()
+
+    df_input = st.data_editor(
+        st.session_state["df_input"],
+        key=f"tabel_{st.session_state['tabel_version']}",
+        num_rows="fixed",
+        use_container_width=True,
+        hide_index=True,
+        column_config={
+            "Tinggi air (cm)": st.column_config.NumberColumn(min_value=0.0, step=0.5),
+            "f1 (Hz)": st.column_config.NumberColumn(min_value=0, step=1),
+            "f2 (Hz)": st.column_config.NumberColumn(min_value=0, step=1),
+            "f3 (Hz)": st.column_config.NumberColumn(min_value=0, step=1),
+            "Amplitudo relatif": st.column_config.NumberColumn(min_value=0.0, max_value=1.0, step=0.05),
+        },
+    )
+    if not df_input.equals(st.session_state["df_input"]):
+        st.session_state["df_input"] = df_input
+        simpan_tabel(df_input)
+    st.caption("Tabel tersimpan otomatis di `data_tabel.csv` — tetap aman saat "
+               "Streamlit dimulai ulang atau browser dimuat ulang.")
+
+    baris = [
+        (r["Gelas"], r["Tinggi air (cm)"], r["f1 (Hz)"], r["f2 (Hz)"], r["f3 (Hz)"])
+        for _, r in df_input.iterrows()
+        if r["f1 (Hz)"] > 0 and r["f2 (Hz)"] > 0 and r["f3 (Hz)"] > 0
+    ]
+    hasil = hitung_tabel(baris, v=v_bunyi) if baris else []
+    st.session_state["hasil"] = hasil
+
+    if hasil:
+        c1, c2, c3 = st.columns(3)
+        c1.metric("Gelas lengkap", f"{len(hasil)} / 5")
+        c2.metric("f tertinggi", f"{max(r['f_rata'] for r in hasil):.1f} Hz",
+                  max(hasil, key=lambda r: r["f_rata"])["gelas"], delta_color="off")
+        c3.metric("f terendah", f"{min(r['f_rata'] for r in hasil):.1f} Hz",
+                  min(hasil, key=lambda r: r["f_rata"])["gelas"], delta_color="off")
+        df_hasil = pd.DataFrame(hasil)[[
+            "gelas", "tinggi_cm", "f1", "f2", "f3",
+            "f_rata", "T_ms", "lambda_m",
+        ]]
+        df_hasil.columns = [
+            "Gelas", "Tinggi air (cm)", "f1 (Hz)", "f2 (Hz)", "f3 (Hz)",
+            "f rata-rata (Hz)", "T (ms)", "λ (m)",
+        ]
+        st.subheader("Tabel Hasil (Tabel 6.1 / 6.2 laporan)")
+        st.dataframe(
+            df_hasil.style.format({
+                "f rata-rata (Hz)": "{:.1f}", "T (ms)": "{:.2f}", "λ (m)": "{:.2f}",
+            }),
+            use_container_width=True,
+            hide_index=True,
+        )
+
+        csv = df_hasil.to_csv(index=False).encode("utf-8")
+        st.download_button(
+            "Unduh tabel hasil (CSV)",
+            data=csv, file_name="hasil_resonansi_gelas.csv",
+            mime="text/csv",
+        )
+    else:
+        st.warning(
+            "Belum ada gelas yang lengkap (f1, f2, f3 harus lebih dari 0 Hz). "
+            "Upload 3 rekaman per gelas di tab 1."
+        )
+
+# ------------------------------------------------------------------ Tab 3: grafik
+with tab_grafik:
+    st.header("Grafik")
+    hasil = st.session_state.get("hasil", [])
+    if not hasil:
+        st.info("Isi dulu data di tab **1. Upload Rekaman** atau **2. Tabel Hasil**.")
+    else:
+        tinggi = [r["tinggi_cm"] for r in hasil]
+        f_rata = [r["f_rata"] for r in hasil]
+        periode_ms = [r["T_ms"] for r in hasil]
+        lam = [r["lambda_m"] for r in hasil]
+        label = [r["gelas"] for r in hasil]
+
+        col1, col2 = st.columns(2, gap="large")
+        with col1:
+            st.subheader("Frekuensi vs Tinggi Air (Gambar 7.1)")
+            fig, ax = plt.subplots(figsize=(7, 4.3), facecolor="#FFFFFF")
+            ax.set_facecolor("#FFFFFF")
+            ax.plot(tinggi, f_rata, marker="o", linewidth=2, markersize=6.5,
+                    color="#1E3A8A", markerfacecolor="#FFFFFF", markeredgecolor="#1E3A8A",
+                    markeredgewidth=2)
+            for x, y, s in zip(tinggi, f_rata, label):
+                ax.annotate(f"{y:.0f} Hz", (x, y), textcoords="offset points",
+                            xytext=(0, 9), ha="center", fontsize=8.5,
+                            fontweight="bold", color="#18181B")
+            ax.set_xlabel("Tinggi air (cm)", fontsize=9, color="#52525B")
+            ax.set_ylabel("Frekuensi rata-rata (Hz)", fontsize=9, color="#52525B")
+            ax.grid(True, color="#E4E4E7", linewidth=0.7)
+            ax.spines[["top", "right"]].set_visible(False)
+            ax.spines[["left", "bottom"]].set_color("#D4D4D8")
+            ax.tick_params(colors="#52525B", labelsize=8.5)
+            fig.tight_layout()
+            st.pyplot(fig)
+            plt.close(fig)
+
+            st.subheader("Periode vs Tinggi Air")
+            fig, ax = plt.subplots(figsize=(7, 4.3), facecolor="#FFFFFF")
+            ax.set_facecolor("#FFFFFF")
+            ax.plot(tinggi, periode_ms, marker="s", linewidth=2, markersize=6,
+                    color="#991B1B", markerfacecolor="#FFFFFF", markeredgecolor="#991B1B",
+                    markeredgewidth=2)
+            ax.set_xlabel("Tinggi air (cm)", fontsize=9, color="#52525B")
+            ax.set_ylabel("Periode T (ms)", fontsize=9, color="#52525B")
+            ax.grid(True, color="#E4E4E7", linewidth=0.7)
+            ax.spines[["top", "right"]].set_visible(False)
+            ax.spines[["left", "bottom"]].set_color("#D4D4D8")
+            ax.tick_params(colors="#52525B", labelsize=8.5)
+            fig.tight_layout()
+            st.pyplot(fig)
+            plt.close(fig)
+        with col2:
+            st.subheader("Panjang Gelombang vs Tinggi Air")
+            fig, ax = plt.subplots(figsize=(7, 4.3), facecolor="#FFFFFF")
+            ax.set_facecolor("#FFFFFF")
+            ax.plot(tinggi, lam, marker="^", linewidth=2, markersize=6.5,
+                    color="#334155", markerfacecolor="#FFFFFF", markeredgecolor="#334155",
+                    markeredgewidth=2)
+            ax.set_xlabel("Tinggi air (cm)", fontsize=9, color="#52525B")
+            ax.set_ylabel("Panjang gelombang λ (m)", fontsize=9, color="#52525B")
+            ax.grid(True, color="#E4E4E7", linewidth=0.7)
+            ax.spines[["top", "right"]].set_visible(False)
+            ax.spines[["left", "bottom"]].set_color("#D4D4D8")
+            ax.tick_params(colors="#52525B", labelsize=8.5)
+            fig.tight_layout()
+            st.pyplot(fig)
+            plt.close(fig)
+
+            st.subheader("Ilustrasi Tinggi Air Gelas")
+            fig, ax = plt.subplots(figsize=(7, 4.3), facecolor="#FFFFFF")
+            ax.set_facecolor("#FFFFFF")
+            ax.set_xlim(0, len(hasil))
+            ax.set_ylim(-0.35, 1.15)
+            ax.axis("off")
+            for i, r in enumerate(hasil):
+                h = (r["tinggi_cm"] / max(tinggi)) * 0.92 if max(tinggi) else 0
+                if h > 0:
+                    ax.add_patch(plt.Rectangle((i + 0.18, 0), 0.64, h,
+                                               facecolor="#DBEAFE", edgecolor="none"))
+                    ax.plot([i + 0.18, i + 0.82], [h, h], color="#1E3A8A", linewidth=1.2)
+                ax.add_patch(plt.Rectangle((i + 0.18, 0), 0.64, 1.0,
+                                           fill=False, edgecolor="#18181B", linewidth=1.6))
+                ax.text(i + 0.5, -0.09, f"{r['gelas']}\n{r['f_rata']:.0f} Hz",
+                        ha="center", va="top", fontsize=8.8, color="#18181B",
+                        fontweight="bold")
+            fig.tight_layout()
+            st.pyplot(fig)
+            plt.close(fig)
+
+# ------------------------------------------------------------------ Tab 4: kesimpulan
+with tab_kesimpulan:
+    st.header("Kesimpulan")
+    hasil = st.session_state.get("hasil", [])
+    if not hasil:
+        st.info("Isi dulu data dari rekaman di tab **1. Upload Rekaman**.")
+    else:
+        st.markdown(f'<div class="summary-box">{simpulkan(hasil)}</div>',
+                    unsafe_allow_html=True)
+        tertinggi = max(hasil, key=lambda r: r["f_rata"])
+        terendah = min(hasil, key=lambda r: r["f_rata"])
+        k1, k2, k3 = st.columns(3)
+        k1.metric(
+            "Frekuensi tertinggi",
+            f"{tertinggi['f_rata']:.1f} Hz",
+            f"{tertinggi['gelas']} · T={tertinggi['T_ms']:.2f} ms · λ={tertinggi['lambda_m']:.2f} m",
+            delta_color="off",
+        )
+        k2.metric(
+            "Frekuensi terendah",
+            f"{terendah['f_rata']:.1f} Hz",
+            f"{terendah['gelas']} · T={terendah['T_ms']:.2f} ms · λ={terendah['lambda_m']:.2f} m",
+            delta_color="off",
+        )
+        k3.metric("Cepat rambat bunyi", f"{v_bunyi:.0f} m/s", "Udara 20 °C", delta_color="off")
+        st.caption(
+            "Teks di atas bisa disalin ke Bab 10 Kesimpulan laporan, "
+            "lalu sesuaikan dengan angka hasil pengukuran kelompok."
+        )
+
+# ------------------------------------------------------------------ Tab 5: riwayat
+with tab_riwayat:
+    st.header("Riwayat")
+    st.markdown(
+        '<p class="section-desc">Semua entri yang dimasukkan lewat tab 1 tercatat di sini, '
+        'lengkap dengan waktu, nama file, gelas, ketukan, dan frekuensinya. '
+        'Riwayat tersimpan di <code>riwayat.csv</code> dan tidak ikut terhapus saat '
+        'tabel dikosongkan.</p>',
+        unsafe_allow_html=True,
+    )
+    df_riwayat = muat_riwayat()
+    if df_riwayat.empty:
+        st.info("Belum ada riwayat. Upload rekaman di tab 1 dan tekan "
+                "\"Masukkan ke tabel\" — entri pertama akan muncul di sini.")
+    else:
+        st.dataframe(
+            df_riwayat.sort_values("Waktu", ascending=False),
+            use_container_width=True,
+            hide_index=True,
+        )
+        st.caption(f"Total {len(df_riwayat)} entri tersimpan.")
+        csv_riw = df_riwayat.to_csv(index=False).encode("utf-8")
+        col_a, col_b, _ = st.columns([1.4, 1.2, 3])
+        with col_a:
+            st.download_button(
+                "Unduh riwayat (CSV)",
+                data=csv_riw, file_name="riwayat_resonansi_gelas.csv",
+                mime="text/csv",
+                use_container_width=True,
+            )
+        with col_b:
+            if st.button("Hapus riwayat", use_container_width=True):
+                if FILE_RIWAYAT.exists():
+                    FILE_RIWAYAT.unlink()
+                st.rerun()
