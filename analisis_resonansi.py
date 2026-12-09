@@ -152,7 +152,9 @@ def baca_audio(data_bytes, nama_file):
     normalisasi, pada skala 0..1.
     """
     import subprocess
+    import warnings
     from scipy.io import wavfile
+    from scipy.io.wavfile import WavFileWarning
     ext = Path(nama_file).suffix.lower().lstrip(".")
     if ext == "wav":
         buf = io.BytesIO(data_bytes)
@@ -167,7 +169,12 @@ def baca_audio(data_bytes, nama_file):
                 "ffmpeg gagal membaca file ini "
                 "(pastikan ffmpeg terpasang dan file tidak rusak)")
         buf = io.BytesIO(proc.stdout)
-    sr, data = wavfile.read(buf)
+    # WAV hasil decode ffmpeg (pipe) header ukurannya belum final, jadi
+    # scipy memberi WavFileWarning "Reached EOF prematurely" — datanya
+    # tetap terbaca lengkap, warning ini aman diabaikan.
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", WavFileWarning)
+        sr, data = wavfile.read(buf)
     if data.ndim > 1:
         data = data[:, 0]
     data = data.astype(float)
