@@ -711,48 +711,73 @@ with tab_audio:
         st.pyplot(fig)
         plt.close(fig)
 
-        # Penjelasan detail: rumus + cara dapat angka-angkanya.
+        # Penjelasan detail: rumus + cara dapat angka-angkanya,
+        # format penyelesaian soal (Diketahui – Ditanya – Jawab).
         _n = len(r["sinyal"])
         _durasi = _n / r["sr"]
         _t_s = 1 / r["f_dom"]
         _t_ms = 1000 / r["f_dom"]
         _lam = v_bunyi / r["f_dom"]
         _mag_puncak = float(np.max(r["magnitudo"]))
+        _koma = lambda x, d: f"{x:.{d}f}".replace(".", ",")
         with st.expander("Cara dapat hasilnya — detail perhitungan", expanded=False):
+            st.markdown("**Langkah 1 — mendapatkan frekuensi (f) dari rekaman**")
             st.markdown(
-                f"**Rekaman:** `{r['file']}`\n\n"
-                f"**1. Baca file WAV** — sample rate {r['sr']:,} Hz, "
-                f"{_n:,} sampel, durasi {_durasi:.2f} detik.\n\n"
-                f"**2. Bersihkan sinyal** — kurangi rata-rata sinyal "
-                f"(hilangkan DC offset), lalu kalikan dengan window Hann "
-                f"supaya ujung sinyal tidak bocor ke spektrum.\n\n"
-                f"**3. FFT** — ubah sinyal waktu menjadi spektrum frekuensi "
-                f"(0–{r['sr'] // 2:,} Hz), lalu cari puncak magnitude "
-                f"terbesar pada rentang 100–3000 Hz."
-            )
-            st.markdown(
-                f"**4. Frekuensi dominan (puncak spektrum)**\n\n"
-                f"Puncak spektrum ada di **{r['f_dom']:.1f} Hz** "
+                f"1. Baca file WAV: sample rate {r['sr']:,} Hz, "
+                f"{_n:,} sampel, durasi {_durasi:.2f} detik.\n"
+                f"2. Kurangi rata-rata sinyal (hilangkan DC offset), lalu "
+                f"kalikan dengan window Hann supaya ujung sinyal tidak "
+                f"bocor ke spektrum.\n"
+                f"3. FFT: sinyal waktu diubah menjadi spektrum frekuensi "
+                f"(0–{r['sr'] // 2:,} Hz), lalu dicari puncak magnitude "
+                f"terbesar pada rentang 100–3000 Hz.\n"
+                f"4. Puncak spektrum ada di **{r['f_dom']:.1f} Hz** "
                 f"(magnitude puncak {_mag_puncak:,.0f}). "
-                f"Itulah frekuensi resonansi gelas ini."
+                f"Itulah frekuensi resonansi gelas ini, dipakai sebagai "
+                f"f pada perhitungan di bawah."
             )
+            st.markdown("**Langkah 2 — perhitungan**")
+            st.markdown("**Diketahui:**")
+            st.markdown(
+                f"- Frekuensi dominan, f = **{_koma(r['f_dom'], 1)} Hz** "
+                f"(dari puncak FFT)\n"
+                f"- Cepat rambat bunyi di udara 20 °C, v = **343 m/s**\n"
+                f"- Amplitudo puncak (nilai mutlak terbesar data asli "
+                f"rekaman, sebelum normalisasi) = **{_koma(r['amp'], 2)}**"
+            )
+            st.markdown("**Ditanya:** periode (T) dan panjang gelombang (λ).")
+            st.markdown("**Jawab:**")
+            st.markdown("a. **Periode**")
             st.latex(r"T = \frac{1}{f}")
-            st.markdown(
-                f"**5. Periode**\n\n"
-                f"T = 1 / f = 1 / {r['f_dom']:.0f} = {_t_s:.6f} s "
-                f"= **{_t_ms:.2f} ms**."
+            st.latex(
+                r"T = \frac{1}{" + _koma(r["f_dom"], 0) + r"}"
+                r" = " + _koma(_t_s, 6) + r"\ \text{s}"
+                r" = " + _koma(_t_ms, 2) + r"\ \text{ms}"
             )
+            st.markdown(
+                f"Jadi, T = **{_koma(_t_ms, 2)} ms** "
+                f"(dari {_koma(_t_s, 6)} s × 1000)."
+            )
+            st.markdown("b. **Panjang gelombang**")
             st.latex(r"\lambda = \frac{v}{f}")
-            st.markdown(
-                f"**6. Panjang gelombang** (v = {v_bunyi:.0f} m/s, udara 20 °C)\n\n"
-                f"λ = v / f = {v_bunyi:.0f} / {r['f_dom']:.0f} "
-                f"= **{_lam:.2f} m**."
+            st.latex(
+                r"\lambda = \frac{343}{" + _koma(r["f_dom"], 0) + r"}"
+                r" = " + _koma(_lam, 4) + r"\ \text{m}"
+                r" \approx " + _koma(_lam, 2) + r"\ \text{m}"
             )
+            st.markdown(f"Jadi, λ = **{_koma(_lam, 2)} m**.")
+            st.markdown("c. **Amplitudo puncak**")
             st.markdown(
-                f"**7. Amplitudo puncak**\n\n"
-                f"Nilai mutlak terbesar dari data asli rekaman "
-                f"(sebelum normalisasi): **{r['amp']:.2f}** pada skala 0–1. "
-                f"Angka ini yang dipakai untuk kolom Amplitudo relatif di tabel."
+                f"Amplitudo puncak = **{_koma(r['amp'], 2)}** "
+                f"(skala 0–1). Angka ini yang dipakai untuk kolom "
+                f"Amplitudo relatif di tabel."
+            )
+            st.success(
+                f"**Jadi, rekaman `{r['file']}` beresonansi pada "
+                f"{_koma(r['f_dom'], 1)} Hz, dengan periode "
+                f"{_koma(_t_ms, 2)} ms, panjang gelombang "
+                f"{_koma(_lam, 2)} m, dan amplitudo puncak "
+                f"{_koma(r['amp'], 2)}.**"
             )
 
         st.divider()
