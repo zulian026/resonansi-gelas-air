@@ -33,7 +33,7 @@ import streamlit as st
 from analisis_resonansi import (
     CEPAT_RAMBAT_BUNYI,
     analisis_fft,
-    baca_wav,
+    baca_audio,
     hitung_tabel,
     simpulkan,
 )
@@ -617,39 +617,30 @@ tab_audio, tab_input, tab_grafik, tab_kesimpulan, tab_riwayat = st.tabs([
 with tab_audio:
     st.header("Upload Rekaman & Hasil FFT")
     st.markdown(
-        '<p class="section-desc">Upload rekaman WAV ketukan gelas (rekam pakai HP, 2–3 detik, '
+        '<p class="section-desc">Upload rekaman WAV, MP3, atau M4A ketukan gelas (rekam pakai HP, 2–3 detik, '
         'ruangan sepi, ketuk sekali pakai sendok). FFT mencari puncak spektrum sebagai '
         'frekuensi resonansi gelas tersebut. Upload 3 rekaman untuk tiap gelas '
         '(ketukan ke-1, ke-2, dan ke-3).</p>',
         unsafe_allow_html=True,
     )
     file_wavs = st.file_uploader(
-        "Pilih file WAV (dapat memilih beberapa file sekaligus)",
-        type=["wav"], accept_multiple_files=True,
+        "Pilih file WAV / MP3 / M4A (dapat memilih beberapa file sekaligus)",
+        type=["wav", "mp3", "m4a"], accept_multiple_files=True,
     )
     if file_wavs:
         hasil_baru = []
         for f in file_wavs:
             try:
                 data_bytes = f.read()
-                sinyal, sr = baca_wav(io.BytesIO(data_bytes))
+                # Satu jalur baca untuk WAV/MP3/M4A: sinyal ternormalisasi,
+                # sample rate, dan amplitudo puncak mentah (0..1) dari file
+                # asli — supaya beda kerasnya ketukan antar gelas tetap
+                # terlihat. Dipakai untuk "Amplitudo relatif".
+                sinyal, sr, amp_puncak = baca_audio(data_bytes, f.name)
             except Exception as e:
-                st.error(f"{f.name}: tidak bisa dibaca sebagai WAV ({e})")
+                st.error(f"{f.name}: tidak bisa dibaca ({e}) — pakai WAV, MP3, atau M4A.")
                 continue
             f_dom, frek, mag = analisis_fft(sinyal, sr)
-            # Amplitudo puncak mentah (0..1) dari file asli, SEBELUM
-            # normalisasi baca_wav — supaya beda kerasnya ketukan antar
-            # gelas tetap terlihat. Dipakai untuk "Amplitudo relatif".
-            try:
-                from scipy.io import wavfile as _wavfile
-                _sr2, _raw = _wavfile.read(io.BytesIO(data_bytes))
-                if _raw.ndim > 1:
-                    _raw = _raw[:, 0]
-                _raw = _raw.astype(float)
-                amp_puncak = float(np.max(np.abs(_raw)) / 32768.0) \
-                    if np.max(np.abs(_raw)) > 1.5 else float(np.max(np.abs(_raw)))
-            except Exception:
-                amp_puncak = 0.0
             hasil_baru.append({
                 "file": f.name, "f_dom": f_dom, "frekuensi": frek,
                 "magnitudo": mag, "sinyal": sinyal, "sr": sr,
@@ -723,7 +714,7 @@ with tab_audio:
         with st.expander("Cara dapat hasilnya — detail perhitungan", expanded=False):
             st.markdown("**Langkah 1 — mendapatkan frekuensi (f) dari rekaman**")
             st.markdown(
-                f"1. Baca file WAV: sample rate {r['sr']:,} Hz, "
+                f"1. Baca file audio (WAV/MP3/M4A): sample rate {r['sr']:,} Hz, "
                 f"{_n:,} sampel, durasi {_durasi:.2f} detik.\n"
                 f"2. Kurangi rata-rata sinyal (hilangkan DC offset), lalu "
                 f"kalikan dengan window Hann supaya ujung sinyal tidak "

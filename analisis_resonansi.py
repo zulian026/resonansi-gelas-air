@@ -27,7 +27,9 @@ Tanpa rekaman, tidak ada frekuensi yang dihitung — tidak ada data demo.
 
 import argparse
 import csv
+import io
 import math
+from pathlib import Path
 
 import numpy as np
 
@@ -137,6 +139,41 @@ def baca_wav(path):
         data = data[:, 0]
     data = data.astype(float)
     return data / np.max(np.abs(data)), int(sr)
+
+
+def baca_audio(data_bytes, nama_file):
+    """Baca rekaman WAV/MP3/M4A dari bytes.
+
+    Mengembalikan (sinyal ternormalisasi, sample rate, amp_puncak).
+    WAV dibaca langsung dengan scipy. MP3/M4A didecode dulu ke WAV di
+    memori dengan ffmpeg (harus terpasang di sistem — di Streamlit
+    Cloud dipasang lewat packages.txt), lalu dibaca sama seperti WAV.
+    amp_puncak adalah nilai mutlak terbesar data asli sebelum
+    normalisasi, pada skala 0..1.
+    """
+    import subprocess
+    from scipy.io import wavfile
+    ext = Path(nama_file).suffix.lower().lstrip(".")
+    if ext == "wav":
+        buf = io.BytesIO(data_bytes)
+    else:
+        proc = subprocess.run(
+            ["ffmpeg", "-v", "error", "-i", "pipe:0",
+             "-f", "wav", "-ac", "1", "pipe:1"],
+            input=data_bytes, capture_output=True, timeout=60,
+        )
+        if proc.returncode != 0 or not proc.stdout:
+            raise ValueError(
+                "ffmpeg gagal membaca file ini "
+                "(pastikan ffmpeg terpasang dan file tidak rusak)")
+        buf = io.BytesIO(proc.stdout)
+    sr, data = wavfile.read(buf)
+    if data.ndim > 1:
+        data = data[:, 0]
+    data = data.astype(float)
+    puncak = float(np.max(np.abs(data)))
+    amp = puncak / 32768.0 if puncak > 1.5 else puncak
+    return data / puncak, int(sr), amp
 
 
 # ------------------------------------------------------------------ simpan
