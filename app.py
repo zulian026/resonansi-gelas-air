@@ -555,6 +555,55 @@ with st.sidebar:
         '</div>',
         unsafe_allow_html=True,
     )
+    st.divider()
+    st.markdown(
+        '<div class="sidebar-section">'
+        '  <p class="sidebar-heading">Zona Bahaya</p>'
+        '</div>',
+        unsafe_allow_html=True,
+    )
+    if st.button("Reset Semua", key="reset_semua", use_container_width=True,
+                 help="Menghapus tabel hasil, riwayat, dan amplitudo yang tersimpan."):
+        st.session_state["minta_reset"] = True
+        st.rerun()
+    st.caption("Menghapus tabel, riwayat, dan amplitudo — perlu konfirmasi.")
+
+
+@st.dialog("Reset semua data?")
+def konfirmasi_reset():
+    """Dialog konfirmasi reset: tampil hanya setelah tombol Reset Semua ditekan."""
+    st.warning(
+        "Tindakan ini akan menghapus **semua** data yang tersimpan:\n"
+        "- Tabel hasil (f1, f2, f3, dan amplitudo semua gelas)\n"
+        "- Riwayat entri di tab 5\n"
+        "- Amplitudo ketukan yang tersimpan\n\n"
+        "Data yang sudah dihapus **tidak bisa dikembalikan**. "
+        "Unduh dulu CSV tabel dan riwayat kalau masih diperlukan."
+    )
+    col1, col2 = st.columns(2)
+    with col1:
+        if st.button("Ya, reset semua", type="primary", use_container_width=True):
+            kosong = tabel_kosong()
+            st.session_state["df_input"] = kosong
+            st.session_state["tabel_version"] += 1
+            st.session_state["hasil_rekaman"] = []
+            st.session_state["amp_ketukan"] = {}
+            st.session_state["hasil"] = []
+            st.session_state["pesan_sukses"] = ""
+            simpan_tabel(kosong)
+            if FILE_RIWAYAT.exists():
+                FILE_RIWAYAT.unlink()
+            st.session_state["minta_reset"] = False
+            st.rerun()
+    with col2:
+        if st.button("Batal", use_container_width=True):
+            st.session_state["minta_reset"] = False
+            st.rerun()
+
+
+if st.session_state.get("minta_reset"):
+    st.session_state["minta_reset"] = False
+    konfirmasi_reset()
 
 tab_audio, tab_input, tab_grafik, tab_kesimpulan, tab_riwayat = st.tabs([
     ":material/graphic_eq: 1. Upload Rekaman",
