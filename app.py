@@ -10,7 +10,9 @@ Alur pakai (tanpa data demo, semua dari rekaman kelompok):
   1. Tab "Upload Rekaman" — upload file WAV ketukan tiap gelas (rekam
      pakai HP, 2-3 detik, ruangan sepi). FFT mencari frekuensi dominan.
      Pilih gelasnya (A-E), tekan "Masukkan ke tabel" — frekuensi masuk
-     sebagai ketukan ke-1, ke-2, atau ke-3 gelas itu.
+     sebagai ketukan ke-1, ke-2, atau ke-3 gelas itu. Atau tekan
+     "Masukkan semua ke tabel" untuk memasukkan semua rekaman
+     sekaligus (gelas ditebak otomatis dari nama file).
   2. Tab "Tabel Hasil" — periksa tabelnya, lengkapi tinggi air bila
      perlu, unduh CSV untuk laporan.
   3. Tab "Grafik" — frekuensi, periode, dan panjang gelombang
@@ -22,6 +24,7 @@ Alur pakai (tanpa data demo, semua dari rekaman kelompok):
 """
 
 import io
+import re
 from datetime import datetime
 from pathlib import Path
 
@@ -605,6 +608,59 @@ if st.session_state.get("minta_reset"):
     st.session_state["minta_reset"] = False
     konfirmasi_reset()
 
+def masukkan_ke_tabel(rekaman, gelas, ketukan):
+    """Masukkan satu hasil FFT ke tabel + riwayat.
+
+    Dipakai insert satuan ("Masukkan ke tabel") dan insert sekaligus
+    ("Masukkan semua ke tabel").
+    """
+    df = st.session_state["df_input"].copy()
+    idx = df.index[df["Gelas"] == gelas][0]
+    df.loc[idx, f"f{ketukan} (Hz)"] = round(rekaman["f_dom"])
+    st.session_state["df_input"] = df
+    st.session_state["tabel_version"] += 1
+    # Simpan amplitudo puncak ketukan ini, lalu hitung ulang
+    # "Amplitudo relatif" tiap gelas: rata-rata amplitudo
+    # ketukannya dibagi amplitudo gelas terkeras (maks = 1,00).
+    st.session_state["amp_ketukan"][(gelas, ketukan)] = rekaman["amp"]
+    _amp_gelas = {}
+    for _label, _ in GELAS:
+        _vals = [v for (_g, _k), v in
+                 st.session_state["amp_ketukan"].items()
+                 if _g == _label]
+        _amp_gelas[_label] = float(np.mean(_vals)) if _vals else 0.0
+    _amp_max = max(_amp_gelas.values()) if _amp_gelas else 0.0
+    for _label, _v in _amp_gelas.items():
+        _i = df.index[df["Gelas"] == _label][0]
+        df.loc[_i, "Amplitudo relatif"] = round(
+            _v / _amp_max, 2) if _amp_max > 0 else 0.0
+    st.session_state["df_input"] = df
+    simpan_tabel(df)
+    tambah_riwayat(rekaman["file"], gelas, ketukan, rekaman["f_dom"])
+
+
+def tebak_gelas(nama_file):
+    """Tebak gelas A-E dari nama file (misal gelas_A_kosong.wav -> A).
+
+    Mengembalikan label gelas atau None bila tidak bisa ditebak.
+    """
+    n = nama_file.lower()
+    for kata, label in [
+        ("kosong", "A (kosong)"),
+        ("seperempat", "B (1/4)"), ("1/4", "B (1/4)"), ("1_4", "B (1/4)"),
+        ("setengah", "C (1/2)"), ("1/2", "C (1/2)"), ("1_2", "C (1/2)"),
+        ("tigaperempat", "D (3/4)"), ("3/4", "D (3/4)"), ("3_4", "D (3/4)"),
+        ("penuh", "E (penuh)"),
+    ]:
+        if kata in n:
+            return label
+    m = re.search(r"[_\-\s]([a-e])[_\-\s\.]", n) or \
+        re.search(r"^([a-e])[_\-\s]", n)
+    if m:
+        return [label for label, _ in GELAS]["abcde".index(m.group(1))]
+    return None
+
+
 tab_audio, tab_input, tab_grafik, tab_kesimpulan, tab_riwayat = st.tabs([
     ":material/graphic_eq: 1. Upload Rekaman",
     ":material/table_chart: 2. Tabel Hasil",
@@ -786,38 +842,62 @@ with tab_audio:
             )
         with col3:
             if st.button("Masukkan ke tabel", type="primary", use_container_width=True):
-                df = st.session_state["df_input"].copy()
-                idx = df.index[df["Gelas"] == gelas_pilih][0]
-                df.loc[idx, f"f{ketukan} (Hz)"] = round(r["f_dom"])
-                st.session_state["df_input"] = df
-                st.session_state["tabel_version"] += 1
-                # Simpan amplitudo puncak ketukan ini, lalu hitung ulang
-                # "Amplitudo relatif" tiap gelas: rata-rata amplitudo
-                # ketukannya dibagi amplitudo gelas terkeras (maks = 1,00).
-                st.session_state["amp_ketukan"][(gelas_pilih, ketukan)] = r["amp"]
-                _amp_gelas = {}
-                for _label, _ in GELAS:
-                    _vals = [v for (_g, _k), v in
-                             st.session_state["amp_ketukan"].items()
-                             if _g == _label]
-                    _amp_gelas[_label] = float(np.mean(_vals)) if _vals else 0.0
-                _amp_max = max(_amp_gelas.values()) if _amp_gelas else 0.0
-                for _label, _v in _amp_gelas.items():
-                    _i = df.index[df["Gelas"] == _label][0]
-                    df.loc[_i, "Amplitudo relatif"] = round(
-                        _v / _amp_max, 2) if _amp_max > 0 else 0.0
-                st.session_state["df_input"] = df
-                simpan_tabel(df)
-                tambah_riwayat(r["file"], gelas_pilih, ketukan, r["f_dom"])
+                masukkan_ke_tabel(r, gelas_pilih, ketukan)
                 st.session_state["pesan_sukses"] = (
                     f"{r['file']} -> {gelas_pilih}, f{ketukan} = "
                     f"{r['f_dom']:.0f} Hz. Tersimpan otomatis — lihat di tab "
                     f"**2. Tabel Hasil** dan **5. Riwayat**."
                 )
                 st.rerun()
+
+        st.divider()
+        st.subheader("Masukkan semua sekaligus")
+        st.markdown(
+            '<p class="section-desc">Semua rekaman di atas dimasukkan ke tabel '
+            'sekaligus dengan satu tombol. Gelas ditebak otomatis dari nama '
+            'file (misal gelas_A_kosong.wav → gelas A, gelas_C_setengah.wav '
+            '→ gelas C); ketukan diisi berurutan 1, 2, 3 untuk tiap gelas. '
+            'Periksa dan koreksi dulu sebelum menekan tombol.</p>',
+            unsafe_allow_html=True,
+        )
+        _labels = [label for label, _ in GELAS]
+        _hitung = {}
+        _bulk = []
+        for _i, _r in enumerate(hasil_baru):
+            _tebak = tebak_gelas(_r["file"])
+            if _tebak is None:
+                _tebak = _labels[_i % len(_labels)]
+            _hitung[_tebak] = _hitung.get(_tebak, 0) + 1
+            _ket_default = ((_hitung[_tebak] - 1) % 3) + 1
+            _c1, _c2, _c3 = st.columns([3, 2, 1.4], vertical_alignment="center")
+            with _c1:
+                st.markdown(f"`{_r['file']}` — **{_r['f_dom']:.0f} Hz**")
+            with _c2:
+                _g = st.selectbox(
+                    "Gelas", _labels,
+                    index=_labels.index(_tebak),
+                    key=f"bulk_gelas_{_i}_{_r['file']}",
+                    label_visibility="collapsed",
+                )
+            with _c3:
+                _k = st.selectbox(
+                    "Ketukan", [1, 2, 3],
+                    index=_ket_default - 1,
+                    key=f"bulk_ketukan_{_i}_{_r['file']}",
+                    label_visibility="collapsed",
+                )
+            _bulk.append((_r, _g, _k))
+        if st.button("Masukkan semua ke tabel", type="primary", use_container_width=True):
+            for _r, _g, _k in _bulk:
+                masukkan_ke_tabel(_r, _g, _k)
+            st.session_state["pesan_sukses"] = (
+                f"{len(_bulk)} rekaman dimasukkan ke tabel sekaligus. "
+                f"Tersimpan otomatis — lihat di tab **2. Tabel Hasil** dan **5. Riwayat**."
+            )
+            st.rerun()
     else:
         st.info(
-            "Belum ada rekaman. Upload file WAV terlebih dahulu — "
+            "Belum ada rekaman. Upload file WAV, MP3, atau M4A terlebih dahulu — "
             "tanpa rekaman, tidak ada frekuensi yang dihitung."
         )
 
