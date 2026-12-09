@@ -711,6 +711,50 @@ with tab_audio:
         st.pyplot(fig)
         plt.close(fig)
 
+        # Penjelasan detail: rumus + cara dapat angka-angkanya.
+        _n = len(r["sinyal"])
+        _durasi = _n / r["sr"]
+        _t_s = 1 / r["f_dom"]
+        _t_ms = 1000 / r["f_dom"]
+        _lam = v_bunyi / r["f_dom"]
+        _mag_puncak = float(np.max(r["magnitudo"]))
+        with st.expander("Cara dapat hasilnya — detail perhitungan", expanded=False):
+            st.markdown(
+                f"**Rekaman:** `{r['file']}`\n\n"
+                f"**1. Baca file WAV** — sample rate {r['sr']:,} Hz, "
+                f"{_n:,} sampel, durasi {_durasi:.2f} detik.\n\n"
+                f"**2. Bersihkan sinyal** — kurangi rata-rata sinyal "
+                f"(hilangkan DC offset), lalu kalikan dengan window Hann "
+                f"supaya ujung sinyal tidak bocor ke spektrum.\n\n"
+                f"**3. FFT** — ubah sinyal waktu menjadi spektrum frekuensi "
+                f"(0–{r['sr'] // 2:,} Hz), lalu cari puncak magnitude "
+                f"terbesar pada rentang 100–3000 Hz."
+            )
+            st.markdown(
+                f"**4. Frekuensi dominan (puncak spektrum)**\n\n"
+                f"Puncak spektrum ada di **{r['f_dom']:.1f} Hz** "
+                f"(magnitude puncak {_mag_puncak:,.0f}). "
+                f"Itulah frekuensi resonansi gelas ini."
+            )
+            st.latex(r"T = \frac{1}{f}")
+            st.markdown(
+                f"**5. Periode**\n\n"
+                f"T = 1 / f = 1 / {r['f_dom']:.0f} = {_t_s:.6f} s "
+                f"= **{_t_ms:.2f} ms**."
+            )
+            st.latex(r"\lambda = \frac{v}{f}")
+            st.markdown(
+                f"**6. Panjang gelombang** (v = {v_bunyi:.0f} m/s, udara 20 °C)\n\n"
+                f"λ = v / f = {v_bunyi:.0f} / {r['f_dom']:.0f} "
+                f"= **{_lam:.2f} m**."
+            )
+            st.markdown(
+                f"**7. Amplitudo puncak**\n\n"
+                f"Nilai mutlak terbesar dari data asli rekaman "
+                f"(sebelum normalisasi): **{r['amp']:.2f}** pada skala 0–1. "
+                f"Angka ini yang dipakai untuk kolom Amplitudo relatif di tabel."
+            )
+
         st.divider()
         st.subheader("Masukkan hasil ke tabel")
         col1, col2, col3 = st.columns([2, 1.2, 1.2], vertical_alignment="bottom")
