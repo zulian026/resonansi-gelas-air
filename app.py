@@ -464,8 +464,15 @@ if "tabel_version" not in st.session_state:
     st.session_state["tabel_version"] = 0
 if "hasil_rekaman" not in st.session_state:
     st.session_state["hasil_rekaman"] = []
+if "amp_ketukan" not in st.session_state:
+    # Amplitudo puncak tiap ketukan: {(gelas, ketukan): 0..1}.
+    st.session_state["amp_ketukan"] = {}
 
-_lengkap = int((st.session_state["df_input"][["f1 (Hz)", "f2 (Hz)", "f3 (Hz)"]] > 0).all(axis=1).sum())
+# Status pengukuran dihitung dari file tersimpan (data_tabel.csv), bukan
+# dari session state — supaya angkanya selalu sama dengan tabel yang
+# tersimpan, walau Streamlit me-render header sebelum tombol di tab 1.
+_df_status = muat_tabel()
+_lengkap = int((_df_status[["f1 (Hz)", "f2 (Hz)", "f3 (Hz)"]] > 0).all(axis=1).sum())
 _persen = int((_lengkap / 5) * 100)
 _status_cls = "complete" if _lengkap == 5 else ""
 _status_note = (
@@ -491,6 +498,9 @@ st.markdown(f"""
   {_status_note}
 </div>
 """, unsafe_allow_html=True)
+if st.session_state.get("pesan_sukses"):
+    st.success(st.session_state["pesan_sukses"])
+    st.session_state["pesan_sukses"] = ""
 
 # ------------------------------------------------------------------ sidebar
 with st.sidebar:
@@ -572,14 +582,29 @@ with tab_audio:
         hasil_baru = []
         for f in file_wavs:
             try:
-                sinyal, sr = baca_wav(io.BytesIO(f.read()))
+                data_bytes = f.read()
+                sinyal, sr = baca_wav(io.BytesIO(data_bytes))
             except Exception as e:
                 st.error(f"{f.name}: tidak bisa dibaca sebagai WAV ({e})")
                 continue
             f_dom, frek, mag = analisis_fft(sinyal, sr)
+            # Amplitudo puncak mentah (0..1) dari file asli, SEBELUM
+            # normalisasi baca_wav — supaya beda kerasnya ketukan antar
+            # gelas tetap terlihat. Dipakai untuk "Amplitudo relatif".
+            try:
+                from scipy.io import wavfile as _wavfile
+                _sr2, _raw = _wavfile.read(io.BytesIO(data_bytes))
+                if _raw.ndim > 1:
+                    _raw = _raw[:, 0]
+                _raw = _raw.astype(float)
+                amp_puncak = float(np.max(np.abs(_raw)) / 32768.0) \
+                    if np.max(np.abs(_raw)) > 1.5 else float(np.max(np.abs(_raw)))
+            except Exception:
+                amp_puncak = 0.0
             hasil_baru.append({
                 "file": f.name, "f_dom": f_dom, "frekuensi": frek,
                 "magnitudo": mag, "sinyal": sinyal, "sr": sr,
+                "amp": amp_puncak,
             })
         st.session_state["hasil_rekaman"] = hasil_baru
 
@@ -588,6 +613,7 @@ with tab_audio:
             "f dominan (Hz)": round(r["f_dom"], 1),
             "T (ms)": round(1000 / r["f_dom"], 2),
             "λ (m)": round(v_bunyi / r["f_dom"], 2),
+            "Amplitudo puncak": round(r["amp"], 2),
         } for r in hasil_baru])
         st.subheader("Hasil FFT tiap rekaman")
         st.dataframe(df_rek, use_container_width=True, hide_index=True)
@@ -656,13 +682,30 @@ with tab_audio:
                 df.loc[idx, f"f{ketukan} (Hz)"] = round(r["f_dom"])
                 st.session_state["df_input"] = df
                 st.session_state["tabel_version"] += 1
+                # Simpan amplitudo puncak ketukan ini, lalu hitung ulang
+                # "Amplitudo relatif" tiap gelas: rata-rata amplitudo
+                # ketukannya dibagi amplitudo gelas terkeras (maks = 1,00).
+                st.session_state["amp_ketukan"][(gelas_pilih, ketukan)] = r["amp"]
+                _amp_gelas = {}
+                for _label, _ in GELAS:
+                    _vals = [v for (_g, _k), v in
+                             st.session_state["amp_ketukan"].items()
+                             if _g == _label]
+                    _amp_gelas[_label] = float(np.mean(_vals)) if _vals else 0.0
+                _amp_max = max(_amp_gelas.values()) if _amp_gelas else 0.0
+                for _label, _v in _amp_gelas.items():
+                    _i = df.index[df["Gelas"] == _label][0]
+                    df.loc[_i, "Amplitudo relatif"] = round(
+                        _v / _amp_max, 2) if _amp_max > 0 else 0.0
+                st.session_state["df_input"] = df
                 simpan_tabel(df)
                 tambah_riwayat(r["file"], gelas_pilih, ketukan, r["f_dom"])
-                st.success(
+                st.session_state["pesan_sukses"] = (
                     f"{r['file']} -> {gelas_pilih}, f{ketukan} = "
                     f"{r['f_dom']:.0f} Hz. Tersimpan otomatis — lihat di tab "
                     f"**2. Tabel Hasil** dan **5. Riwayat**."
                 )
+                st.rerun()
     else:
         st.info(
             "Belum ada rekaman. Upload file WAV terlebih dahulu — "
@@ -731,6 +774,11 @@ with tab_input:
             "Gelas", "Tinggi air (cm)", "f1 (Hz)", "f2 (Hz)", "f3 (Hz)",
             "f rata-rata (Hz)", "T (ms)", "λ (m)",
         ]
+        # Bulatkan nilainya langsung (bukan hanya format tampilan),
+        # supaya T dan λ tidak tampil sebagai float panjang.
+        df_hasil["f rata-rata (Hz)"] = df_hasil["f rata-rata (Hz)"].round(1)
+        df_hasil["T (ms)"] = df_hasil["T (ms)"].round(2)
+        df_hasil["λ (m)"] = df_hasil["λ (m)"].round(2)
         st.subheader("Tabel Hasil (Tabel 6.1 / 6.2 laporan)")
         st.dataframe(
             df_hasil.style.format({
