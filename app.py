@@ -38,6 +38,7 @@ from analisis_resonansi import (
     analisis_fft,
     baca_audio,
     hitung_tabel,
+    periksa_kualitas,
     simpulkan,
 )
 
@@ -697,10 +698,11 @@ with tab_audio:
                 st.error(f"{f.name}: tidak bisa dibaca ({e}) — pakai WAV, MP3, atau M4A.")
                 continue
             f_dom, frek, mag = analisis_fft(sinyal, sr)
+            peringatan = periksa_kualitas(sinyal, sr, frek, mag, f_dom, amp_puncak)
             hasil_baru.append({
                 "file": f.name, "f_dom": f_dom, "frekuensi": frek,
                 "magnitudo": mag, "sinyal": sinyal, "sr": sr,
-                "amp": amp_puncak,
+                "amp": amp_puncak, "peringatan": peringatan,
             })
         st.session_state["hasil_rekaman"] = hasil_baru
 
@@ -710,9 +712,20 @@ with tab_audio:
             "T (ms)": round(1000 / r["f_dom"], 2),
             "λ (m)": round(v_bunyi / r["f_dom"], 2),
             "Amplitudo puncak": round(r["amp"], 2),
+            "Kualitas": "Baik" if not r["peringatan"] else
+                        "⚠ " + "; ".join(r["peringatan"]),
         } for r in hasil_baru])
         st.subheader("Hasil FFT tiap rekaman")
         st.dataframe(df_rek, use_container_width=True, hide_index=True)
+        if any(r["peringatan"] for r in hasil_baru):
+            _teks = "\n".join(
+                f"- `{r['file']}`: " + "; ".join(r["peringatan"])
+                for r in hasil_baru if r["peringatan"]
+            )
+            st.warning(
+                "Ada rekaman yang bermasalah — sebaiknya rekam ulang "
+                "sebelum dimasukkan ke tabel:\n" + _teks
+            )
 
         # Pilih satu rekaman untuk dilihat grafiknya
         pilihan = st.selectbox(
@@ -768,6 +781,14 @@ with tab_audio:
         _mag_puncak = float(np.max(r["magnitudo"]))
         _koma = lambda x, d: f"{x:.{d}f}".replace(".", ",")
         with st.expander("Cara dapat hasilnya — detail perhitungan", expanded=False):
+            st.markdown(
+                "**Apa itu FFT?** FFT (Fast Fourier Transform) adalah cara "
+                "cepat mengubah sinyal suara — yang berubah terhadap waktu "
+                "— menjadi daftar frekuensi penyusunnya. Ibarat prisma "
+                "yang memecah cahaya putih menjadi warna-warni, FFT "
+                "memecah suara ketukan menjadi nada-nada, lalu kita ambil "
+                "yang paling kuat sebagai frekuensi resonansi gelas."
+            )
             st.markdown("**Langkah 1 — mendapatkan frekuensi (f) dari rekaman**")
             st.markdown(
                 f"1. Baca file audio (WAV/MP3/M4A): sample rate {r['sr']:,} Hz, "
@@ -871,7 +892,8 @@ with tab_audio:
             _ket_default = ((_hitung[_tebak] - 1) % 3) + 1
             _c1, _c2, _c3 = st.columns([3, 2, 1.4], vertical_alignment="center")
             with _c1:
-                st.markdown(f"`{_r['file']}` — **{_r['f_dom']:.0f} Hz**")
+                _tanda = f" — ⚠ { _r['peringatan'][0]}" if _r["peringatan"] else ""
+                st.markdown(f"`{_r['file']}` — **{_r['f_dom']:.0f} Hz**{_tanda}")
             with _c2:
                 _g = st.selectbox(
                     "Gelas", _labels,

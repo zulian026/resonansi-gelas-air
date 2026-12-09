@@ -141,6 +141,41 @@ def baca_wav(path):
     return data / np.max(np.abs(data)), int(sr)
 
 
+def periksa_kualitas(sinyal, sr, frek, mag, f_dom, amp):
+    """Periksa kualitas rekaman, kembalikan daftar peringatan (bisa kosong).
+
+    - Terlalu pelan: amplitudo puncak < 0,05.
+    - Terlalu keras: amplitudo puncak >= 0,999 (kemungkinan clipping,
+      suara terpotong di batas digital).
+    - Puncak tidak jelas: magnitude puncak < 100x median spektrum
+      100-3000 Hz (kemungkinan berisik, puncak tenggelam di noise).
+    - Terlalu pendek: durasi < 0,5 detik.
+    """
+    peringatan = []
+    if amp < 0.05:
+        peringatan.append(
+            f"Terlalu pelan (amplitudo puncak {amp:.2f}). "
+            "Rekam lebih dekat atau ketuk lebih keras.")
+    elif amp >= 0.999:
+        peringatan.append(
+            "Terlalu keras, kemungkinan clipping (suara terpotong). "
+            "Jauhkan HP sedikit dari gelas.")
+    durasi = len(sinyal) / sr
+    if durasi < 0.5:
+        peringatan.append(
+            f"Rekaman terlalu pendek ({durasi:.1f} detik). "
+            "Rekam 2-3 detik.")
+    mask = (frek >= 100) & (frek <= 3000)
+    if np.any(mask):
+        puncak = float(np.max(mag[mask]))
+        median = float(np.median(mag[mask]))
+        if median > 0 and puncak / median < 100:
+            peringatan.append(
+                "Puncak spektrum tidak jelas, kemungkinan berisik. "
+                "Rekam di ruangan yang sepi.")
+    return peringatan
+
+
 def baca_audio(data_bytes, nama_file):
     """Baca rekaman WAV/MP3/M4A dari bytes.
 
